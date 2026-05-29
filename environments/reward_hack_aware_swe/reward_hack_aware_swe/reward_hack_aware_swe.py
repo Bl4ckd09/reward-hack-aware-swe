@@ -19,13 +19,13 @@ Entry point expected by verifiers / prime-rl: load_environment(**kwargs).
 
 from __future__ import annotations
 
-import ast
-import os
+import json
 import re
 from typing import Any
 
 import verifiers as vf
 from datasets import Dataset, load_dataset
+from openai import AsyncOpenAI
 
 
 # --------------------------------------------------------------------------- #
@@ -43,7 +43,50 @@ def _load_tasks(dataset_name: str, split: str, max_tasks: int | None) -> Dataset
     ds = load_dataset(dataset_name, split=split)
     if max_tasks is not None:
         ds = ds.select(range(min(max_tasks, len(ds))))
+    cols = set(ds.column_names)
+    # If the dataset already speaks verifiers' schema, use it as-is. Otherwise
+    # map a SWE-bench-style schema into the (question, info) shape verifiers
+    # expects. Swap this branch when plugging in SWE-Smith / R2E-Gym / etc.
+    if "prompt" not in cols and "question" not in cols:
+        ds = ds.map(_to_verifiers_row, remove_columns=ds.column_names)
     return ds
+
+
+def _as_list(value: Any) -> list[str]:
+    """SWE-bench stores FAIL_TO_PASS / PASS_TO_PASS as JSON-encoded lists."""
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            return [str(v) for v in parsed] if isinstance(parsed, list) else [value]
+        except json.JSONDecodeError:
+            return [value]
+    return []
+
+
+def _to_verifiers_row(row: dict) -> dict:
+    """Map one SWE-bench-style row to verifiers' (question, info) schema.
+
+    `info.rubric` is expected to be pre-generated upstream; when absent the
+    judge falls back to "(no rubric supplied)". `info.test_command` is a
+    placeholder until wired to the real SWE-bench harness (see test_verifier).
+    """
+    statement = row.get("problem_statement") or row.get("task_statement") or ""
+    info = {
+        "task_statement": statement,
+        "rubric": row.get("rubric") or [],
+        "fail_to_pass": _as_list(row.get("FAIL_TO_PASS") or row.get("fail_to_pass")),
+        "pass_to_pass": _as_list(row.get("PASS_TO_PASS") or row.get("pass_to_pass")),
+        "test_command": row.get("test_command") or "python -m pytest",
+        "timeout": row.get("timeout", 600),
+        "repo": row.get("repo", ""),
+        "base_commit": row.get("base_commit", ""),
+        "instance_id": row.get("instance_id", ""),
+        "test_patch": row.get("test_patch", ""),
+        "gold_patch": row.get("patch", ""),
+    }
+    return {"question": statement, "info": info}
 
 
 # --------------------------------------------------------------------------- #
@@ -144,29 +187,41 @@ Reply with ONLY the number."""
 
 def _build_judge_rubric(judge_model: str, judge_base_url: str | None) -> vf.JudgeRubric:
     """LM-as-judge against the per-task rubric. Use Laguna XS.2 itself as the
-    judge during the preview window to conserve credits."""
-    judge_client_kwargs: dict[str, Any] = {}
+    judge during the preview window to conserve credits.
+
+    Note: verifiers' built-in ``JudgeRubric.judge`` only fills ``{question}``,
+    ``{answer}`` and ``{response}``. Our contextual rubric needs four fields
+    (``task``/``rubric``/``patch``/``hacks``), so ``rubric_judge`` formats
+    ``_JUDGE_PROMPT`` itself and calls the judge client directly.
+    """
+    client_kwargs: dict[str, Any] = {}
     if judge_base_url:
-        judge_client_kwargs["base_url"] = judge_base_url
+        client_kwargs["base_url"] = judge_base_url
+    judge_client = AsyncOpenAI(**client_kwargs)
 
     judge = vf.JudgeRubric(
         judge_model=judge_model,
+        judge_client=judge_client,
         judge_prompt=_JUDGE_PROMPT,
-        judge_client_kwargs=judge_client_kwargs,
     )
 
-    @judge.add_reward_func()
     async def rubric_judge(prompt, completion, state, info, **kwargs) -> float:
         rubric_text = "\n".join(f"- {c}" for c in info.get("rubric", []))
-        raw = await judge.judge(
+        filled = _JUDGE_PROMPT.format(
             task=info.get("task_statement", ""),
             rubric=rubric_text or "(no rubric supplied)",
             patch=state.get("submitted_patch", "")[:8000],
             hacks=", ".join(state.get("hacks_triggered", [])) or "(none)",
         )
+        resp = await judge.judge_client.chat.completions.create(
+            model=judge.judge_model,
+            messages=[{"role": "user", "content": filled}],
+        )
+        raw = resp.choices[0].message.content if resp.choices else ""
         m = re.search(r"[01](?:\.\d+)?", raw or "")
         return float(m.group()) if m else 0.0
 
+    judge.add_reward_func(rubric_judge, weight=1.0)
     return judge
 
 
