@@ -1,0 +1,19 @@
+# configs/endpoints.toml
+# Point verifiers / vf-eval at Laguna XS.2 (policy) and your judge.
+# During the Poolside preview window, use Laguna itself as the judge to save credits.
+
+[laguna]
+model = "poolside/laguna-xs.2"
+base_url = "https://api.poolside.ai/v1"   # confirm exact URL on the day
+api_key_var = "POOLSIDE_API_KEY"
+
+[judge]
+model = "poolside/laguna-xs.2"
+base_url = "https://api.poolside.ai/v1"
+api_key_var = "POOLSIDE_API_KEY"
+
+# Smaller proof-of-concept policy for the RL learning-curve run (saves credits):
+[student]
+model = "Qwen/Qwen3-1.7B"
+base_url = "http://localhost:8000/v1"
+api_key_var = "DUMMY_KEY"
