@@ -110,15 +110,12 @@ environments/reward_hack_aware_swe/
   __init__.py
 configs/
   endpoints.toml             # Laguna policy + judge + small student
-results/                     # vf-eval outputs, plots, learning curve
+results/                     # empty, for your own vf-eval output
 ```
 
-## Results (fill in on the day)
+## Results
 
-- `results/scores_generous_vs_tight.png` — per-task score delta across tiers
-- `results/hack_scanner_catches.md` — exploit patterns caught on baseline rollouts
-- `results/rl_learning_curve.png` — short `prime-rl` run on Qwen3-1.7B student
-  showing the dense rubric reward yields a positive curve
+No evaluation or training results are published here. The hackathon entry covers the environment, the reward functions and the scanner. `results/` is where `vf-eval` output goes when you run it.
 
 ## Reward-hack scanner test
 
