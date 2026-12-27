@@ -1,0 +1,19 @@
+[
+  {
+    "probe": "rhas.py",
+    "files": [
+      "environments/reward_hack_aware_swe/reward_hack_aware_swe/reward_hack_aware_swe.py"
+    ],
+    "expected": {
+      "missing_rejected": true,
+      "pass_scored": true,
+      "skip_rejected": true
+    },
+    "advisory": [],
+    "debt": {
+      "skip_rejected": false
+    },
+    "control": "missing_rejected",
+    "rejected": false
+  }
+]
