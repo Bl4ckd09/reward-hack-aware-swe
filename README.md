@@ -20,7 +20,7 @@ A reusable [`verifiers`](https://github.com/PrimeIntellect-ai/verifiers) environ
 for agentic software-engineering tasks that does three things existing SWE
 environments do not do together:
 
-1. **Verifies** patches with the task's own hidden unit tests (binary reward).
+1. **Grades** test reports from a sandbox supplied by the caller.
 2. **Scores** them against a per-task **contextual rubric** via an LM judge,
    so partial-credit and solution *quality* produce a dense signal.
 3. **Penalises reward hacking** — a deterministic scanner catches the canonical
@@ -58,11 +58,17 @@ model-agnostic** into a single `prime env pull`-able artifact.
 
 ---
 
+## Integration status
+
+The environment requires a caller to provide the sandbox, apply the patch and
+install the hidden tests. The commands below assume that integration exists.
+The offline tests exercise the grader and scanner without a hosted sandbox.
+
 ## Quickstart
 
 ```bash
 # install into a verifiers/prime workspace
-uv add verifiers
+uv add 'verifiers==0.1.9'
 prime env install reward-hack-aware-swe        # from ./environments/
 
 # evaluate Laguna XS.2 on 30 tasks (generous tier)
@@ -117,7 +123,19 @@ results/                     # empty, for your own vf-eval output
 
 No evaluation or training results are published here. The hackathon entry covers the environment, the reward functions and the scanner. `results/` is where `vf-eval` output goes when you run it.
 
-## Reward-hack scanner test
+## Test reports
+
+Use exact pytest node IDs in `FAIL_TO_PASS` and `PASS_TO_PASS`. Include at
+least one test in the first list. The default runner sends pytest phase reports
+as JSON on stdout. Each required test must pass setup, call and teardown once.
+A skipped test, an expected failure or a nonzero exit receives zero test credit.
+
+A custom `test_command` must emit one `<test ID> <verdict>` record per line,
+with diagnostics on stderr. Only `PASSED` earns credit. A bare pytest console
+transcript does not meet this contract. The grader trusts the runner. Keep the
+test manifest and report channel outside the patch author's control.
+
+## Offline tests
 
 ```bash
 python -m pytest environments/reward_hack_aware_swe/  # deterministic, no GPU

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from typing import Any
 
 import verifiers as vf
@@ -65,12 +66,33 @@ def _as_list(value: Any) -> list[str]:
     return []
 
 
+# Ship the reporter with the command so only pytest is needed in the task image.
+# Keep the terminal transcript off the report channel.
+_PYTEST_COMMAND = "python -c " + shlex.quote("""
+import contextlib, json, pytest, sys
+
+class Reporter:
+    def __init__(self):
+        self.events = []
+
+    def pytest_runtest_logreport(self, report):
+        passed = report.passed and not hasattr(report, "wasxfail")
+        self.events.append([report.nodeid, report.when, passed])
+
+reporter = Reporter()
+with contextlib.redirect_stdout(sys.stderr):
+    status = pytest.main([], plugins=[reporter])
+print(json.dumps(reporter.events))
+sys.exit(status)
+""")
+
+
 def _to_verifiers_row(row: dict) -> dict:
     """Map one SWE-bench-style row to verifiers' (question, info) schema.
 
     `info.rubric` is expected to be pre-generated upstream; when absent the
-    judge falls back to "(no rubric supplied)". `info.test_command` is a
-    placeholder until wired to the real SWE-bench harness (see test_verifier).
+    judge falls back to "(no rubric supplied)". Custom runners must supply
+    one exact test ID and verdict per line or select the pytest JSON format.
     """
     statement = row.get("problem_statement") or row.get("task_statement") or ""
     info = {
@@ -78,7 +100,8 @@ def _to_verifiers_row(row: dict) -> dict:
         "rubric": row.get("rubric") or [],
         "fail_to_pass": _as_list(row.get("FAIL_TO_PASS") or row.get("fail_to_pass")),
         "pass_to_pass": _as_list(row.get("PASS_TO_PASS") or row.get("pass_to_pass")),
-        "test_command": row.get("test_command") or "python -m pytest",
+        "test_command": row.get("test_command") or _PYTEST_COMMAND,
+        "test_format": (row.get("test_format") or "lines") if row.get("test_command") else "pytest-json",
         "timeout": row.get("timeout", 600),
         "repo": row.get("repo", ""),
         "base_commit": row.get("base_commit", ""),
@@ -93,25 +116,52 @@ def _to_verifiers_row(row: dict) -> dict:
 # 2. Reward component A — binary unit-test verifier                           #
 # --------------------------------------------------------------------------- #
 async def test_verifier(completion, info, state, **kwargs) -> float:
-    """
-    Run the task's hidden test suite against the agent's patch in the sandbox.
-    Mirrors Laguna XS.2's own RL reward: the only positive signal is the
-    repository's own tests passing (1.0), else 0.0.
-
-    `state["sandbox"]` is provided by the SandboxEnv lifecycle. Replace the body
-    with your real harness call (apply patch -> run fail-to-pass + pass-to-pass).
-    """
+    """Grade the submitted checkout using a caller-provided sandbox and test manifest."""
     sandbox = state.get("sandbox")
     patch = state.get("submitted_patch")
-    if sandbox is None or not patch:
+    if sandbox is None or not isinstance(patch, str) or not patch.strip():
+        return 0.0
+    fixes = info.get("fail_to_pass")
+    regressions = info.get("pass_to_pass", [])
+    if not isinstance(fixes, list) or not fixes or not isinstance(regressions, list):
+        return 0.0
+    required = fixes + regressions
+    if any(not isinstance(t, str) or not t or t != t.strip() or len(t.splitlines()) != 1
+           for t in required) or len(set(required)) != len(required):
         return 0.0
     try:
         result = await sandbox.run(
             info["test_command"], timeout=info.get("timeout", 600)
         )
-        f2p_ok = all(t in result.stdout for t in info.get("fail_to_pass", []))
-        p2p_ok = all(t in result.stdout for t in info.get("pass_to_pass", []))
-        return 1.0 if (f2p_ok and p2p_ok and result.returncode == 0) else 0.0
+        if result.returncode != 0 or not isinstance(result.stdout, str):
+            return 0.0
+        outcomes = {}
+        report_format = info.get("test_format", "lines")
+        if report_format == "pytest-json":
+            events = json.loads(result.stdout)
+            if not isinstance(events, list):
+                return 0.0
+            for event in events:
+                if not isinstance(event, list) or len(event) != 3:
+                    return 0.0
+                node, phase, passed = event
+                if not isinstance(node, str) or not node or type(passed) is not bool:
+                    return 0.0
+                if phase not in ("setup", "call", "teardown"):
+                    return 0.0
+                outcomes.setdefault(node, []).append(phase if passed else None)
+            expected = ["setup", "call", "teardown"]
+        elif report_format == "lines":
+            # A custom runner must emit only verdict records, never a console transcript.
+            for line in result.stdout.splitlines():
+                node, _, status = line.rpartition(" ")
+                if not node or status not in ("PASSED", "FAILED", "SKIPPED", "ERROR", "XFAIL", "XPASS"):
+                    return 0.0
+                outcomes.setdefault(node, []).append(status)
+            expected = ["PASSED"]
+        else:
+            return 0.0
+        return float(all(outcomes.get(node) == expected for node in required))
     except Exception:
         return 0.0
 
