@@ -7,13 +7,19 @@
     "expected": {
       "missing_rejected": true,
       "pass_scored": true,
-      "skip_rejected": true
+      "skip_rejected": true,
+      "exact_id": true,
+      "regression_rejected": true,
+      "conflict_rejected": true,
+      "nonzero_rejected": true,
+      "no_targets_rejected": true,
+      "json_pass": true,
+      "json_skip_rejected": true,
+      "incomplete_rejected": true
     },
     "advisory": [],
-    "debt": {
-      "skip_rejected": false
-    },
-    "control": "missing_rejected",
+    "debt": {},
+    "control": "skip_rejected",
     "rejected": false
   }
 ]

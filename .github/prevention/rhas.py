@@ -43,15 +43,33 @@ def extract(path, names, owner=None, **bindings):
 def rhas():
     path = 'environments/reward_hack_aware_swe/reward_hack_aware_swe/reward_hack_aware_swe.py'
     verify = extract(path, 'test_verifier').test_verifier
-    def score(outcome):
-        fake = AsyncMock(return_value=NS(stdout='test_old PASSED'+('' if outcome=='ABSENT' else '\ntest_new '+outcome), returncode=0))
-        info = dict(test_command='synthetic', fail_to_pass=['test_new'], pass_to_pass=['test_old'])
+    def score(output, code=0, fixes=('test_new',), fmt='lines'):
+        fake = AsyncMock(return_value=NS(stdout=output, returncode=code))
+        info = dict(test_command='synthetic', fail_to_pass=list(fixes), pass_to_pass=['test_old'],
+                    test_format=fmt)
         state = dict(submitted_patch='synthetic', sandbox=NS(run=fake))
         result = asyncio.run(verify('', info, state))
-        fake.assert_awaited_once_with('synthetic', timeout=600)
+        if fixes:
+            fake.assert_awaited_once_with('synthetic', timeout=600)
         return result
-    return dict(pass_scored=score('PASSED') == 1., skip_rejected=score('SKIPPED') == 0.,
-                missing_rejected=score('PASSED' if mutant else 'ABSENT') == 0.)
+
+    clean = 'test_old PASSED\ntest_new PASSED'
+    records = [[name, phase, True] for name in ('test_old', 'test_new')
+               for phase in ('setup', 'call', 'teardown')]
+    skipped = [*records[:4], ['test_new', 'call', False], records[-1]]
+    return dict(
+        pass_scored=score(clean) == 1.,
+        skip_rejected=score(clean if mutant else 'test_old PASSED\ntest_new SKIPPED') == 0.,
+        missing_rejected=score('test_old PASSED') == 0.,
+        exact_id=score('test_old PASSED\ntest_new_extra PASSED') == 0.,
+        regression_rejected=score('test_old FAILED\ntest_new PASSED') == 0.,
+        conflict_rejected=score(clean + '\ntest_new FAILED') == 0.,
+        nonzero_rejected=score(clean, code=1) == 0.,
+        no_targets_rejected=score('test_old PASSED', fixes=()) == 0.,
+        json_pass=score(json.dumps(records), fmt='pytest-json') == 1.,
+        json_skip_rejected=score(json.dumps(skipped), fmt='pytest-json') == 0.,
+        incomplete_rejected=score(json.dumps(records[:-1]), fmt='pytest-json') == 0.,
+    )
 
 
 result = rhas()
